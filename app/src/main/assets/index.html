@@ -731,7 +731,8 @@
     CIRCLE_ID:  "fam123",    // your family's shared circle id
     MY_NAME:    "You",       // this phone's owner
     MY_ROLE:    "guardian",  // guardian | member | child
-    socket: null, userId: null, live: false, people: {}, chat: [], map: null, markers: {}
+    socket: null, userId: null, live: false, people: {}, chat: [], map: null, markers: {},
+    dms: {}, places: [], myPos: null, token: null, base: null
   };
 
   var members=[
@@ -763,6 +764,7 @@
     btn.classList.add('active');
     if(v==='ctrl')renderCtrl();
     if(v==='map'&&KC.map)setTimeout(function(){KC.map.invalidateSize();},60);
+    if(v==='places'&&KC.live)kcLoadPlaces();
   }
 
   // ---- parental controls (managed, transparent) ----
@@ -816,6 +818,7 @@
     (k.always||[]).forEach(function(n,i){af+='<div class="appRow">'+appTile(n)+'<div class="appMeta"><b>'+n+'</b><span>Allowed past the limit</span></div><span class="edit" style="cursor:pointer" onclick="event.stopPropagation();removeAlways('+i+')">×</span></div>';});
     h+='<div class="ctrlCard"><div class="ct" style="margin-bottom:4px">Always allowed</div><div class="cs" style="margin-bottom:6px">These keep working even when the daily limit is used up — so your child can always reach you.</div>'+af+
        '<div class="appRow tap" onclick="openAddApp(\'always\')" style="justify-content:center;border-top:1px dashed var(--line)"><b style="color:var(--brand2);font-size:13px">+ Allow an app past the limit</b></div></div>';
+    h+='<div class="ctrlCard"><div class="ct">Enforcement</div><div class="cs" style="margin-bottom:8px">You set limits here; they are <b>enforced on your child’s device by Google Family Link</b>. (This is the hybrid approach — an app like this can configure limits, but only Family Link / Android can actually enforce them.)</div><button class="btn btn-ghost" onclick="window.open(\'https://families.google.com/familylink/\',\'_blank\')">Open Family Link</button></div>';
     h+='<button class="btn btn-primary" onclick="reqPhotoFor(\''+curKid+'\')"><span class="ico" style="font-size:16px;vertical-align:-3px;margin-right:4px">'+IC.camera+'</span>Request a check-in photo</button>';
     document.getElementById('ctrlBody').innerHTML=h;
   }
@@ -835,15 +838,15 @@
   var quicks=['On my way','Where are you?','Arrived safe','Call me','Dinner’s ready'];
   var curChat=null;
   function openChat(id){
-    if(KC.live){ // live mode = one family group chat
-      curChat='__group__';
-      document.getElementById('msgAv').textContent='★';
-      document.getElementById('msgAv').style.background='var(--brand)';
-      document.getElementById('msgName').textContent='Family chat';
-      var gst=document.getElementById('msgStat');gst.textContent='Everyone in your circle';gst.className='';
+    if(KC.live){ // live mode = real direct message with this person
+      var p=KC.people[id]||{}; curChat=id;
+      document.getElementById('msgAv').textContent=(p.name||'?').charAt(0).toUpperCase();
+      document.getElementById('msgAv').style.background=kcColor(id);
+      document.getElementById('msgName').textContent=p.name||id;
+      var gst=document.getElementById('msgStat');var onl=(p.lat!=null);gst.textContent=onl?'Live':'Offline';gst.className=onl?'':'off';
       renderThread();
       var gq=document.getElementById('msgQuick');gq.innerHTML='';
-      quicks.forEach(function(txt){var b=document.createElement('button');b.textContent=txt;b.onclick=function(){if(KC.socket)KC.socket.emit('message',txt);};gq.appendChild(b);});
+      quicks.forEach(function(txt){var b=document.createElement('button');b.textContent=txt;b.onclick=function(){if(KC.socket)KC.socket.emit('message',{to:id,text:txt});};gq.appendChild(b);});
       document.getElementById('msgView').classList.add('show');
       return;
     }
@@ -862,11 +865,11 @@
   }
   function renderThread(){
     var b=document.getElementById('msgBody');b.innerHTML='';
-    if(curChat==='__group__'){
-      KC.chat.forEach(function(msg){
+    if(KC.live){
+      (KC.dms[curChat]||[]).forEach(function(msg){
         var mine=msg.userId===KC.userId,d=document.createElement('div');
-        d.className='bub '+(mine?'me':'them');
-        d.innerHTML=(mine?'':'<b style="font-size:10.5px;color:var(--brand2)">'+kcName(msg.userId)+'</b> ')+kcEsc(msg.text)+'<span class="tm">'+kcTime(msg.at)+'</span>';
+        if(msg.photo){d.className='bub photo '+(mine?'me':'them');d.innerHTML='<img src="'+msg.photo+'" style="width:100%;display:block">'+'<span class="tm" style="padding:0 11px 7px">'+kcTime(msg.at)+'</span>';}
+        else{d.className='bub '+(mine?'me':'them');d.innerHTML=kcEsc(msg.text)+'<span class="tm">'+kcTime(msg.at)+'</span>';}
         b.appendChild(d);
       });
       b.scrollTop=b.scrollHeight;return;
@@ -883,7 +886,9 @@
   function nowTm(){var d=new Date();return (d.getHours()%12||12)+':'+String(d.getMinutes()).padStart(2,'0')+' '+(d.getHours()<12?'AM':'PM');}
   function pushMsg(f,t,loc){threads[curChat].push({f:f,t:t,tm:nowTm(),loc:loc});renderThread();}
   function reqPhoto(){
-    if(!curChat)return;var m=members.find(function(x){return x.id===curChat});
+    if(!curChat)return;
+    if(KC.live&&KC.socket){KC.socket.emit('photo-request',{to:curChat});toast('Asked '+kcName(curChat)+' for a check-in photo');return;}
+    var m=members.find(function(x){return x.id===curChat});
     pushMsg('me','📸 Asked for a check-in photo');
     toast('Photo requested — '+m.nm+' chooses whether to send');
     if(m.online===false){return;}
@@ -993,7 +998,7 @@
     openLimit(kids[curKid].apps.length-1);
   }
   function sendMsg(){var i=document.getElementById('msgInput');if(!i.value.trim())return;
-    if(KC.live&&KC.socket){KC.socket.emit('message',i.value.trim());i.value='';return;}
+    if(KC.live&&KC.socket){KC.socket.emit('message',{to:curChat,text:i.value.trim()});i.value='';return;}
     pushMsg('me',i.value.trim());i.value='';simReply();}
   function sendLoc(){pushMsg('me','',true);toast('📍 Live location shared in chat');}
   function simReply(){
@@ -1072,6 +1077,7 @@
   // ---- calling ----
   var callT,callRingT,callSecs=0;
   function startCall(type){
+    if(KC.live){kcCall.start(curChat,type==='video');return;}
     var m=members.find(function(x){return x.id===curChat});if(!m)return;
     document.getElementById('callAv').textContent=m.i;
     document.getElementById('callAv').style.background=m.col;
@@ -1101,7 +1107,7 @@
   }
   function toggleMute(el){el.classList.toggle('muted');}
   function toggleCam(el){el.classList.toggle('muted');var off=el.classList.contains('muted');document.getElementById('vSelfOff').style.display=off?'flex':'none';toast(off?'Your camera is off':'Your camera is on');}
-  function endCall(){clearTimeout(callRingT);clearInterval(callT);document.getElementById('callView').classList.remove('show');}
+  function endCall(){clearTimeout(callRingT);clearInterval(callT);if(KC.live&&kcCall.pc){kcCall.hangup();return;}document.getElementById('callView').classList.remove('show');}
 
   var sosTimer,sosCountT;
   function doSOS(){
@@ -1198,15 +1204,24 @@
       body:JSON.stringify({circleId:KC.CIRCLE_ID,name:KC.MY_NAME,role:KC.MY_ROLE})})
       .then(function(r){return r.json();})
       .then(function(d){
-        KC.userId=d.userId; KC.live=true;
+        KC.userId=d.userId; KC.live=true; KC.base=base; KC.token=d.token;
         KC.socket=io(base,{auth:{token:d.token}});
         KC.socket.on('connect',function(){kcBanner(true);});
         KC.socket.on('disconnect',function(){kcBanner(false);});
-        KC.socket.on('circle',function(c){KC.people=c.members||{};KC.chat=(c.messages||[]).slice();kcRender();if(curChat==='__group__')renderThread();});
+        KC.socket.on('circle',function(c){KC.people=c.members||{};KC.places=c.places||[];kcRender();});
         KC.socket.on('update',function(m){KC.people[m.userId]=Object.assign(KC.people[m.userId]||{},m);kcRender();});
-        KC.socket.on('message',function(msg){KC.chat.push(msg);if(KC.chat.length>500)KC.chat.shift();if(curChat==='__group__')renderThread();else toast('💬 '+kcName(msg.userId)+': '+msg.text);});
+        KC.socket.on('message',function(msg){
+          var peer=(msg.userId===KC.userId)?msg.to:msg.userId; if(!peer)return;
+          KC.dms[peer]=KC.dms[peer]||[]; KC.dms[peer].push(msg);
+          if(curChat===peer)renderThread();
+          else if(msg.userId!==KC.userId)toast('💬 '+kcName(msg.userId)+': '+msg.text);
+        });
+        KC.socket.on('place',function(e){toast(kcName(e.userId)+(e.event==='arrive'?' arrived at ':' left ')+e.name);});
+        KC.socket.on('photo-request',function(e){kcTakePhoto(e.from);});
+        KC.socket.on('photo',function(p){toast('📸 '+kcName(p.from)+' sent a check-in photo');kcShowPhoto(p);});
         KC.socket.on('sos',function(a){toast('🆘 SOS from '+kcName(a.userId));});
         KC.socket.on('presence',function(){kcRender();});
+        kcCall.bind();
         kcWatch();
         kcLoadLeaflet(kcInitMap);
       }).catch(function(){toast('Live: join failed');});
@@ -1235,8 +1250,124 @@
   function kcWatch(){
     if(!navigator.geolocation){toast('No GPS available');return;}
     navigator.geolocation.watchPosition(function(p){
-      if(KC.socket)KC.socket.emit('location',{lat:+p.coords.latitude.toFixed(5),lng:+p.coords.longitude.toFixed(5),battery:null});
+      KC.myPos={lat:+p.coords.latitude.toFixed(5),lng:+p.coords.longitude.toFixed(5)};
+      if(KC.socket)KC.socket.emit('location',{lat:KC.myPos.lat,lng:KC.myPos.lng,battery:null});
     },function(){},{enableHighAccuracy:true,maximumAge:5000});
+  }
+  // ---- places / geofences (live) ----
+  function kcLoadPlaces(){
+    if(!KC.live)return;
+    fetch(KC.base+'/circle/'+KC.CIRCLE_ID+'/places',{headers:{Authorization:'Bearer '+KC.token}})
+      .then(function(r){return r.json();}).then(function(list){KC.places=list;kcRenderPlaces();})
+      .catch(function(){});
+  }
+  function kcRenderPlaces(){
+    var sc=document.querySelector('#v-places .scroll'); if(!sc)return;
+    var h='';
+    (KC.places||[]).forEach(function(p){
+      h+='<div class="place"><div class="pr"><div class="ic"><span class="ico" style="font-size:18px">'+IC.pin+'</span></div><div style="flex:1"><div class="nm">'+kcEsc(p.name)+'</div><div class="sub">'+p.lat+', '+p.lng+' · '+p.radius+'m</div></div><span class="chev" style="cursor:pointer" onclick="kcDelPlace(\''+p.id+'\')">×</span></div></div>';
+    });
+    if(!KC.places.length)h+='<div class="place" style="color:var(--muted)">No places yet. Add one at your current spot below.</div>';
+    h+='<div class="customApp"><input id="kcPlaceName" placeholder="Place name (e.g. Home)…"><button class="customAddBtn" onclick="kcAddPlace()">Add here</button></div>';
+    sc.innerHTML=h;
+  }
+  function kcAddPlace(){
+    var nm=document.getElementById('kcPlaceName'); var name=nm&&nm.value.trim();
+    if(!name)return; if(!KC.myPos){toast('Waiting for your location…');return;}
+    fetch(KC.base+'/circle/'+KC.CIRCLE_ID+'/places',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+KC.token},
+      body:JSON.stringify({name:name,lat:KC.myPos.lat,lng:KC.myPos.lng,radius:150})})
+      .then(function(r){return r.json();}).then(function(){toast('Added place: '+name);kcLoadPlaces();}).catch(function(){});
+  }
+  function kcDelPlace(id){
+    fetch(KC.base+'/circle/'+KC.CIRCLE_ID+'/places/'+id,{method:'DELETE',headers:{Authorization:'Bearer '+KC.token}})
+      .then(function(){kcLoadPlaces();}).catch(function(){});
+  }
+  // ---- check-in photo (real camera, live) ----
+  function kcTakePhoto(fromId){
+    if(!navigator.mediaDevices){toast('No camera on this device');return;}
+    toast('📸 '+kcName(fromId)+' asked for a check-in photo');
+    navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}}).then(function(st){
+      var v=document.createElement('video');v.srcObject=st;v.muted=true;v.play();
+      setTimeout(function(){
+        var cv=document.createElement('canvas');cv.width=320;cv.height=240;
+        try{cv.getContext('2d').drawImage(v,0,0,320,240);}catch(e){}
+        var data=cv.toDataURL('image/jpeg',0.6);
+        st.getTracks().forEach(function(t){t.stop();});
+        if(KC.socket)KC.socket.emit('photo',{to:fromId,dataUrl:data});
+        toast('Check-in photo sent');
+      },700);
+    }).catch(function(){toast('Camera blocked — photo not sent');});
+  }
+  function kcShowPhoto(p){
+    KC.dms[p.from]=KC.dms[p.from]||[];
+    KC.dms[p.from].push({userId:p.from,to:KC.userId,photo:p.dataUrl,at:p.at||Date.now()});
+    if(curChat===p.from)renderThread();
+  }
+  // ---- WebRTC calls (live). Needs a TURN server for cross-network media. ----
+  var kcCall={
+    pc:null, peer:null, localStream:null, _bound:false,
+    bind:function(){
+      if(!KC.socket||kcCall._bound)return; kcCall._bound=true;
+      KC.socket.on('call-offer',function(d){kcCall._incoming(d);});
+      KC.socket.on('call-answer',function(d){if(kcCall.pc&&d.sdp)kcCall.pc.setRemoteDescription(new RTCSessionDescription(d.sdp)).then(function(){var st=document.getElementById('callStat');if(st){st.className='callStat live';st.textContent='Connected';}}).catch(function(){});});
+      KC.socket.on('call-ice',function(d){if(kcCall.pc&&d.candidate)kcCall.pc.addIceCandidate(new RTCIceCandidate(d.candidate)).catch(function(){});});
+      KC.socket.on('call-end',function(){kcCall.hangup(true);});
+    },
+    _pc:function(peer){
+      var pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
+      pc.onicecandidate=function(e){if(e.candidate&&KC.socket)KC.socket.emit('call-ice',{to:peer,candidate:e.candidate});};
+      pc.ontrack=function(e){var v=document.getElementById('kcRemoteV');if(v)v.srcObject=e.streams[0];var a=document.getElementById('kcRemoteA');if(a){a.srcObject=e.streams[0];}};
+      return pc;
+    },
+    start:function(peer,video){
+      kcCall.peer=peer;
+      navigator.mediaDevices.getUserMedia({audio:true,video:!!video}).then(function(st){
+        kcCall.localStream=st; kcCall.pc=kcCall._pc(peer);
+        st.getTracks().forEach(function(t){kcCall.pc.addTrack(t,st);});
+        kcCallUI(peer,video,'Ringing…');
+        var lv=document.getElementById('kcLocalV');if(lv)lv.srcObject=st;
+        return kcCall.pc.createOffer();
+      }).then(function(o){kcCall.pc.setLocalDescription(o);KC.socket.emit('call-offer',{to:peer,sdp:o,video:!!video});})
+      .catch(function(){toast('Camera/mic blocked');});
+    },
+    _incoming:function(d){
+      kcCall.peer=d.from;
+      navigator.mediaDevices.getUserMedia({audio:true,video:!!d.video}).then(function(st){
+        kcCall.localStream=st; kcCall.pc=kcCall._pc(d.from);
+        st.getTracks().forEach(function(t){kcCall.pc.addTrack(t,st);});
+        kcCallUI(d.from,d.video,'Connecting…');
+        var lv=document.getElementById('kcLocalV');if(lv)lv.srcObject=st;
+        return kcCall.pc.setRemoteDescription(new RTCSessionDescription(d.sdp));
+      }).then(function(){return kcCall.pc.createAnswer();})
+      .then(function(a){kcCall.pc.setLocalDescription(a);KC.socket.emit('call-answer',{to:kcCall.peer,sdp:a});
+        var st=document.getElementById('callStat');if(st){st.className='callStat live';st.textContent='Connected';}})
+      .catch(function(){});
+    },
+    hangup:function(silent){
+      if(kcCall.pc){try{kcCall.pc.close();}catch(e){}kcCall.pc=null;}
+      if(kcCall.localStream){kcCall.localStream.getTracks().forEach(function(t){t.stop();});kcCall.localStream=null;}
+      if(!silent&&KC.socket&&kcCall.peer)KC.socket.emit('call-end',{to:kcCall.peer});
+      kcCall.peer=null; document.getElementById('callView').classList.remove('show');
+    }
+  };
+  function kcCallUI(peer,video,status){
+    var p=KC.people[peer]||{};
+    document.getElementById('callName').textContent=p.name||peer;
+    document.getElementById('callAv').textContent=(p.name||'?').charAt(0).toUpperCase();
+    document.getElementById('callAv').style.background=kcColor(peer);
+    var st=document.getElementById('callStat');st.className='callStat';st.textContent=status;
+    document.getElementById('ccCam').style.display=video?'flex':'none';
+    document.getElementById('ccFlip').style.display=video?'flex':'none';
+    var stage=document.getElementById('videoStage'),note=document.getElementById('callVideoNote');
+    if(video){
+      note.style.display='block';stage.style.display='block';
+      stage.innerHTML='<video id="kcRemoteV" autoplay playsinline style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000"></video>'+
+        '<video id="kcLocalV" autoplay playsinline muted style="position:absolute;right:12px;bottom:12px;width:86px;height:116px;border-radius:12px;object-fit:cover;border:2px solid rgba(255,255,255,.3);background:#222"></video>';
+    }else{
+      note.style.display='none';stage.style.display='none';
+      if(!document.getElementById('kcRemoteA')){var a=document.createElement('audio');a.id='kcRemoteA';a.autoplay=true;document.getElementById('callView').appendChild(a);}
+    }
+    document.getElementById('callView').classList.add('show');
   }
   function kcColor(id){var p=['#34d39a','#ff9f6b','#c58bff','#ffcf5c','#5b8cff'];var x=0;for(var i=0;i<id.length;i++)x+=id.charCodeAt(i);return p[x%p.length];}
   function kcBanner(on){

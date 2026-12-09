@@ -723,6 +723,17 @@
 </div>
 
 <script>
+  // ===================== LIVE MODE (optional) =====================
+  // Standalone demo by default (sample data below). To run KinConnect on your
+  // own server: deploy kinconnect-server, then fill these in and rebuild.
+  var KC = {
+    SERVER_URL: "",          // e.g. "https://kinconnect-server.onrender.com" — empty = demo
+    CIRCLE_ID:  "fam123",    // your family's shared circle id
+    MY_NAME:    "You",       // this phone's owner
+    MY_ROLE:    "guardian",  // guardian | member | child
+    socket: null, userId: null, live: false, people: {}
+  };
+
   var members=[
     {id:'sara',nm:'Sara',role:'Wife',col:'var(--m1)',i:'S',loc:'At the mall · Riyadh Park',batt:64,on:true,online:true,parent:true},
     {id:'omar',nm:'Omar',role:'Son · 14',col:'var(--m2)',i:'O',loc:'School',batt:88,on:true,online:false,seen:'22 min ago'},
@@ -1070,6 +1081,7 @@
 
   var sosTimer,sosCountT;
   function doSOS(){
+    if(KC.live&&KC.socket)KC.socket.emit('sos',{});
     var m=document.getElementById('sosModal');m.classList.add('show');
     document.getElementById('sosPulse').classList.remove('sent');document.getElementById('sosPulse').innerHTML=IC.alert;
     document.getElementById('sosTitle').textContent='Sending SOS…';
@@ -1146,6 +1158,79 @@
   function tick(){var d=new Date();document.getElementById('clock').textContent=(d.getHours()%12||12)+':'+String(d.getMinutes()).padStart(2,'0');}
   tick();setInterval(tick,10000);
   fillIcons();
+
+  // ===================== LIVE MODE wiring =====================
+  function kcInit(){
+    if(!KC.SERVER_URL) return;                    // demo mode — do nothing
+    var base=KC.SERVER_URL.replace(/\/+$/,'');
+    var s=document.createElement('script');
+    s.src=base+'/socket.io/socket.io.js';
+    s.onload=function(){kcJoin(base);};
+    s.onerror=function(){toast('Live: cannot reach server');};
+    document.head.appendChild(s);
+  }
+  function kcJoin(base){
+    fetch(base+'/auth/join',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({circleId:KC.CIRCLE_ID,name:KC.MY_NAME,role:KC.MY_ROLE})})
+      .then(function(r){return r.json();})
+      .then(function(d){
+        KC.userId=d.userId; KC.live=true;
+        KC.socket=io(base,{auth:{token:d.token}});
+        KC.socket.on('connect',function(){kcBanner(true);});
+        KC.socket.on('disconnect',function(){kcBanner(false);});
+        KC.socket.on('circle',function(c){KC.people=c.members||{};kcRender();});
+        KC.socket.on('update',function(m){KC.people[m.userId]=Object.assign(KC.people[m.userId]||{},m);kcRender();});
+        KC.socket.on('sos',function(a){toast('🆘 SOS from '+kcName(a.userId));});
+        KC.socket.on('presence',function(){kcRender();});
+        kcWatch();
+      }).catch(function(){toast('Live: join failed');});
+  }
+  function kcName(id){var m=KC.people[id];return (m&&m.name)||id;}
+  function kcWatch(){
+    if(!navigator.geolocation){toast('No GPS available');return;}
+    navigator.geolocation.watchPosition(function(p){
+      if(KC.socket)KC.socket.emit('location',{lat:+p.coords.latitude.toFixed(5),lng:+p.coords.longitude.toFixed(5),battery:null});
+    },function(){},{enableHighAccuracy:true,maximumAge:5000});
+  }
+  function kcColor(id){var p=['#34d39a','#ff9f6b','#c58bff','#ffcf5c','#5b8cff'];var x=0;for(var i=0;i<id.length;i++)x+=id.charCodeAt(i);return p[x%p.length];}
+  function kcBanner(on){
+    var map=document.querySelector('#v-map .map'); if(!map)return;
+    var b=document.getElementById('kcBanner');
+    if(!b){b=document.createElement('div');b.id='kcBanner';b.style.cssText='position:absolute;top:56px;left:12px;right:12px;z-index:10;display:flex;align-items:center;gap:7px;background:rgba(23,27,46,.92);border:1px solid var(--line);border-radius:10px;padding:7px 11px;font-size:11.5px;font-weight:700';map.appendChild(b);}
+    b.innerHTML='<span style="width:8px;height:8px;border-radius:50%;background:currentColor;display:inline-block"></span>'+(on?'Live — connected to your server':'Reconnecting…');
+    b.style.color=on?'var(--good)':'var(--warn)';
+  }
+  function kcRender(){
+    var arr=Object.keys(KC.people).map(function(id){var m=KC.people[id];
+      return {id:id,nm:m.name||id,i:(m.name||'?').charAt(0).toUpperCase(),col:kcColor(id),
+        lat:m.lat,lng:m.lng,online:(m.lat!=null),me:id===KC.userId};
+    });
+    var h='';
+    arr.forEach(function(m){
+      h+='<div class="card"><div class="av" style="background:'+m.col+';color:#06121a">'+m.i+'</div>'+
+         '<div class="meta"><div class="nm">'+m.nm+(m.me?' (you)':'')+'</div><div class="sub">'+(m.online?('At '+m.lat+', '+m.lng):'no location yet')+'</div></div>'+
+         '<span class="badge '+(m.online?'b-on':'b-off')+'">'+(m.online?'Live':'—')+'</span></div>';
+    });
+    var fl=document.getElementById('famList'); if(fl)fl.innerHTML=h||'<div class="card">Waiting for family to share their location…</div>';
+    kcPins(arr);
+  }
+  function kcPins(arr){
+    var map=document.querySelector('#v-map .map'); if(!map)return;
+    map.querySelectorAll('.pin').forEach(function(el){if(el.id.indexOf('kc-')!==0)el.style.display='none';});
+    var layer=document.getElementById('kcLive');
+    if(!layer){layer=document.createElement('div');layer.id='kcLive';layer.style.cssText='position:absolute;inset:0;z-index:6';map.appendChild(layer);}
+    var pts=arr.filter(function(m){return m.online;});
+    if(!pts.length){layer.innerHTML='';return;}
+    var lats=pts.map(function(m){return m.lat;}),lngs=pts.map(function(m){return m.lng;});
+    var minLa=Math.min.apply(0,lats),maxLa=Math.max.apply(0,lats),minLo=Math.min.apply(0,lngs),maxLo=Math.max.apply(0,lngs);
+    var spanLa=(maxLa-minLa)||0.01,spanLo=(maxLo-minLo)||0.01;
+    layer.innerHTML=pts.map(function(m){
+      var left=12+(spanLo?(m.lng-minLo)/spanLo*76:38);
+      var top=15+(spanLa?(maxLa-m.lat)/spanLa*70:35);
+      return '<div class="pin" id="kc-'+m.id+'" style="left:'+left+'%;top:'+top+'%"><div class="av" style="background:'+m.col+';'+(m.me?'color:#fff':'color:#06121a')+'">'+m.i+'</div><div class="lbl">'+m.nm+(m.me?' (you)':'')+'</div></div>';
+    }).join('');
+  }
+  kcInit();
 </script>
 </body>
 </html>

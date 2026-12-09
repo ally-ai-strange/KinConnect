@@ -731,7 +731,7 @@
     CIRCLE_ID:  "fam123",    // your family's shared circle id
     MY_NAME:    "You",       // this phone's owner
     MY_ROLE:    "guardian",  // guardian | member | child
-    socket: null, userId: null, live: false, people: {}
+    socket: null, userId: null, live: false, people: {}, chat: [], map: null, markers: {}
   };
 
   var members=[
@@ -762,6 +762,7 @@
     document.querySelectorAll('.nav button').forEach(function(b){b.classList.remove('active')});
     btn.classList.add('active');
     if(v==='ctrl')renderCtrl();
+    if(v==='map'&&KC.map)setTimeout(function(){KC.map.invalidateSize();},60);
   }
 
   // ---- parental controls (managed, transparent) ----
@@ -834,6 +835,18 @@
   var quicks=['On my way','Where are you?','Arrived safe','Call me','Dinner’s ready'];
   var curChat=null;
   function openChat(id){
+    if(KC.live){ // live mode = one family group chat
+      curChat='__group__';
+      document.getElementById('msgAv').textContent='★';
+      document.getElementById('msgAv').style.background='var(--brand)';
+      document.getElementById('msgName').textContent='Family chat';
+      var gst=document.getElementById('msgStat');gst.textContent='Everyone in your circle';gst.className='';
+      renderThread();
+      var gq=document.getElementById('msgQuick');gq.innerHTML='';
+      quicks.forEach(function(txt){var b=document.createElement('button');b.textContent=txt;b.onclick=function(){if(KC.socket)KC.socket.emit('message',txt);};gq.appendChild(b);});
+      document.getElementById('msgView').classList.add('show');
+      return;
+    }
     var m=members.find(function(x){return x.id===id});if(!m)return;
     curChat=id;
     document.getElementById('msgAv').textContent=m.i;
@@ -849,6 +862,15 @@
   }
   function renderThread(){
     var b=document.getElementById('msgBody');b.innerHTML='';
+    if(curChat==='__group__'){
+      KC.chat.forEach(function(msg){
+        var mine=msg.userId===KC.userId,d=document.createElement('div');
+        d.className='bub '+(mine?'me':'them');
+        d.innerHTML=(mine?'':'<b style="font-size:10.5px;color:var(--brand2)">'+kcName(msg.userId)+'</b> ')+kcEsc(msg.text)+'<span class="tm">'+kcTime(msg.at)+'</span>';
+        b.appendChild(d);
+      });
+      b.scrollTop=b.scrollHeight;return;
+    }
     threads[curChat].forEach(function(msg){
       var d=document.createElement('div');
       if(msg.loc){d.className='bub locmsg '+msg.f;d.innerHTML='<div class="lm"></div><div class="lt"><b>📍 Shared location</b><span>King Fahd Rd, Riyadh</span></div><span class="tm" style="padding:0 11px 7px">'+msg.tm+'</span>';}
@@ -970,7 +992,9 @@
     inp.value='';closeAddApp();renderCtrl();
     openLimit(kids[curKid].apps.length-1);
   }
-  function sendMsg(){var i=document.getElementById('msgInput');if(!i.value.trim())return;pushMsg('me',i.value.trim());i.value='';simReply();}
+  function sendMsg(){var i=document.getElementById('msgInput');if(!i.value.trim())return;
+    if(KC.live&&KC.socket){KC.socket.emit('message',i.value.trim());i.value='';return;}
+    pushMsg('me',i.value.trim());i.value='';simReply();}
   function sendLoc(){pushMsg('me','',true);toast('📍 Live location shared in chat');}
   function simReply(){
     var m=members.find(function(x){return x.id===curChat});
@@ -1178,14 +1202,36 @@
         KC.socket=io(base,{auth:{token:d.token}});
         KC.socket.on('connect',function(){kcBanner(true);});
         KC.socket.on('disconnect',function(){kcBanner(false);});
-        KC.socket.on('circle',function(c){KC.people=c.members||{};kcRender();});
+        KC.socket.on('circle',function(c){KC.people=c.members||{};KC.chat=(c.messages||[]).slice();kcRender();if(curChat==='__group__')renderThread();});
         KC.socket.on('update',function(m){KC.people[m.userId]=Object.assign(KC.people[m.userId]||{},m);kcRender();});
+        KC.socket.on('message',function(msg){KC.chat.push(msg);if(KC.chat.length>500)KC.chat.shift();if(curChat==='__group__')renderThread();else toast('💬 '+kcName(msg.userId)+': '+msg.text);});
         KC.socket.on('sos',function(a){toast('🆘 SOS from '+kcName(a.userId));});
         KC.socket.on('presence',function(){kcRender();});
         kcWatch();
+        kcLoadLeaflet(kcInitMap);
       }).catch(function(){toast('Live: join failed');});
   }
   function kcName(id){var m=KC.people[id];return (m&&m.name)||id;}
+  function kcEsc(t){return String(t).replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c];});}
+  function kcTime(ms){var d=new Date(ms||Date.now());return (d.getHours()%12||12)+':'+String(d.getMinutes()).padStart(2,'0')+' '+(d.getHours()<12?'AM':'PM');}
+  function kcLoadLeaflet(cb){
+    if(window.L){cb();return;}
+    var css=document.createElement('link');css.rel='stylesheet';css.href='https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css';document.head.appendChild(css);
+    var js=document.createElement('script');js.src='https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js';js.onload=cb;js.onerror=function(){};document.head.appendChild(js);
+  }
+  function kcInitMap(){
+    if(!window.L)return;
+    var mapEl=document.querySelector('#v-map .map');if(!mapEl)return;
+    var svg=mapEl.querySelector('svg');if(svg)svg.style.display='none';
+    var mt=mapEl.querySelector('.mapTop');if(mt)mt.style.display='none';
+    var c=document.getElementById('kcMap');
+    if(!c){c=document.createElement('div');c.id='kcMap';c.style.cssText='position:absolute;inset:0;z-index:2';mapEl.insertBefore(c,mapEl.firstChild);}
+    KC.map=L.map(c,{zoomControl:false,attributionControl:true}).setView([24.71,46.67],11);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(KC.map);
+    KC.markers={};
+    setTimeout(function(){KC.map.invalidateSize();},200);
+    kcRender();
+  }
   function kcWatch(){
     if(!navigator.geolocation){toast('No GPS available');return;}
     navigator.geolocation.watchPosition(function(p){
@@ -1215,6 +1261,19 @@
     kcPins(arr);
   }
   function kcPins(arr){
+    var pts=arr.filter(function(m){return m.online;});
+    if(KC.map&&window.L){ // real tiled map
+      pts.forEach(function(m){
+        var ll=[m.lat,m.lng];
+        if(KC.markers[m.id]){KC.markers[m.id].setLatLng(ll);}
+        else{
+          var icon=L.divIcon({className:'',iconSize:[0,0],html:'<div style="transform:translate(-50%,-100%)"><div style="width:30px;height:30px;border-radius:50%;border:3px solid #fff;background:'+m.col+';color:'+(m.me?'#fff':'#06121a')+';font-weight:800;display:flex;align-items:center;justify-content:center;font-size:12px;box-shadow:0 3px 8px rgba(0,0,0,.5)">'+m.i+'</div></div>'});
+          KC.markers[m.id]=L.marker(ll,{icon:icon}).addTo(KC.map).bindTooltip(m.nm+(m.me?' (you)':''));
+        }
+      });
+      if(pts.length&&!KC._fitted){try{KC.map.fitBounds(pts.map(function(m){return [m.lat,m.lng];}),{padding:[50,50],maxZoom:15});}catch(e){}KC._fitted=true;}
+      return;
+    }
     var map=document.querySelector('#v-map .map'); if(!map)return;
     map.querySelectorAll('.pin').forEach(function(el){if(el.id.indexOf('kc-')!==0)el.style.display='none';});
     var layer=document.getElementById('kcLive');
